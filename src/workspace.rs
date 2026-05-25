@@ -25,6 +25,15 @@ pub use self::{
     tab::Tab,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum WorkspaceLocation {
+    #[default]
+    Local,
+    Remote {
+        host: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeSpaceMembership {
     pub key: String,
@@ -60,6 +69,8 @@ pub struct Workspace {
     pub id: String,
     /// User-provided override. If set, auto-derived identity stops updating.
     pub custom_name: Option<String>,
+    /// Where this workspace's terminals run — local process or a remote SSH host.
+    pub location: WorkspaceLocation,
     /// Fallback workspace identity source for tests, old snapshots, or missing runtimes.
     pub identity_cwd: PathBuf,
     /// Cached current git branch for the workspace repo.
@@ -193,6 +204,7 @@ impl Workspace {
             Self {
                 id: generate_workspace_id(),
                 custom_name: None,
+                location: WorkspaceLocation::Local,
                 identity_cwd: initial_cwd.clone(),
                 cached_git_branch: git_branch(&initial_cwd),
                 cached_git_ahead_behind: None,
@@ -727,6 +739,7 @@ impl Workspace {
         Self {
             id: generate_workspace_id(),
             custom_name: Some(name.to_string()),
+            location: WorkspaceLocation::Local,
             identity_cwd: identity_cwd.clone(),
             cached_git_branch: git_branch(&identity_cwd),
             cached_git_ahead_behind: None,
