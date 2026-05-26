@@ -127,6 +127,9 @@ pub struct HeadlessServer {
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Most-recently received rendered frame per remote host, used when a
+    /// remote workspace is active instead of the locally-computed frame.
+    last_remote_frames: HashMap<String, crate::protocol::FrameData>,
 }
 
 fn apply_terminal_attach_scroll(
@@ -245,6 +248,7 @@ impl HeadlessServer {
             should_quit,
             server_event_rx,
             server_event_tx,
+            last_remote_frames: HashMap::new(),
         })
     }
 
@@ -463,6 +467,23 @@ impl HeadlessServer {
         stamp
     }
 
+    /// If the currently active workspace is a remote workspace in Terminal mode,
+    /// returns the SSH host string. Otherwise returns None.
+    fn active_remote_host(&self) -> Option<String> {
+        if self.app.state.mode != app::Mode::Terminal {
+            return None;
+        }
+        let ws = self
+            .app
+            .state
+            .active
+            .and_then(|idx| self.app.state.workspaces.get(idx))?;
+        match &ws.location {
+            crate::workspace::WorkspaceLocation::Remote { host } => Some(host.clone()),
+            crate::workspace::WorkspaceLocation::Local => None,
+        }
+    }
+
     fn resize_shared_runtime_to_effective_size(&mut self) {
         if self.foreground_client_id.is_none() {
             return;
@@ -495,6 +516,12 @@ impl HeadlessServer {
         // even if the next rendered buffer compares equal to its cached frame.
         for client in self.clients.values_mut() {
             client.request_full_redraw();
+        }
+
+        // Propagate the new terminal size to any active remote proxy so the remote
+        // server re-renders at the same dimensions.
+        for proxy in self.app.remote_proxies.values() {
+            proxy.send_resize(cols, rows);
         }
     }
 
@@ -1075,6 +1102,19 @@ impl HeadlessServer {
 
                 true
             }
+            AppEvent::RemoteFrame { host, frame } => {
+                // Only trigger a render if this host's workspace is currently active.
+                let is_active = self.active_remote_host().as_deref() == Some(host.as_str());
+                self.last_remote_frames.insert(host.clone(), frame.clone());
+                is_active
+            }
+            AppEvent::RemoteProxyDisconnected { host } => {
+                self.last_remote_frames.remove(host.as_str());
+                // Drop the proxy so the SSH bridge is cleaned up.
+                self.app.remote_proxies.remove(host.as_str());
+                warn!(%host, "remote workspace proxy disconnected");
+                true
+            }
             _ => {
                 self.app.handle_internal_event(ev);
                 true
@@ -1382,6 +1422,13 @@ impl HeadlessServer {
                         }
                     }
                     return true;
+                }
+                // When a remote workspace is focused, forward input to its proxy.
+                if let Some(host) = self.active_remote_host() {
+                    if let Some(proxy) = self.app.remote_proxies.get(&host) {
+                        proxy.send_input(&data);
+                        return true;
+                    }
                 }
                 let events = crate::raw_input::parse_raw_input_bytes_sync(&data);
                 let host_surface_redraw =
@@ -1842,6 +1889,31 @@ impl HeadlessServer {
             let is_app_client = matches!(mode, ClientConnectionMode::App);
             let mut frame = match mode {
                 ClientConnectionMode::App => {
+                    // When a remote workspace is focused in Terminal mode and we have a
+                    // cached frame from it, substitute that frame directly instead of
+                    // running the local renderer.
+                    if let Some(host) = self.active_remote_host() {
+                        if let Some(remote_frame) = self.last_remote_frames.get(&host) {
+                            remote_frame.clone()
+                        } else {
+                            // No frame yet — show local UI (navigate/loading state).
+                            let (buffer, cursor) =
+                                crate::server::render_stream::render_virtual_with_runtime_registry(
+                                    &mut self.app.state,
+                                    &self.app.terminal_runtimes,
+                                    area,
+                                    is_foreground,
+                                    crate::kitty_graphics::HostCellSize::default(),
+                                );
+                            let hyperlinks = crate::server::render_stream::visible_hyperlinks(
+                                &self.app.state,
+                                &self.app.terminal_runtimes,
+                            );
+                            FrameData::from_ratatui_buffer_with_hyperlinks(
+                                &buffer, cursor, &hyperlinks,
+                            )
+                        }
+                    } else {
                     let (buffer, cursor) =
                         if self.app.state.kitty_graphics_enabled && cell_size.is_known() {
                             crate::server::render_stream::render_virtual_with_runtime_registry(
@@ -1865,6 +1937,7 @@ impl HeadlessServer {
                         &self.app.terminal_runtimes,
                     );
                     FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &hyperlinks)
+                    }
                 }
                 ClientConnectionMode::TerminalAttach { terminal_id } => {
                     let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) else {
