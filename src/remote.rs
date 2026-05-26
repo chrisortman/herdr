@@ -211,7 +211,7 @@ fn ensure_remote_server_running() -> io::Result<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RemotePlatform {
+pub(crate) struct RemotePlatform {
     os: &'static str,
     arch: &'static str,
 }
@@ -257,9 +257,9 @@ impl RemotePlatform {
 }
 
 #[derive(Debug, Clone)]
-struct RemoteHerdr {
+pub(crate) struct RemoteHerdr {
     install_suffix: String,
-    shell_path: String,
+    pub(crate) shell_path: String,
     platform: RemotePlatform,
 }
 
@@ -362,7 +362,7 @@ fn prepare_remote_herdr(target: &str) -> io::Result<PreparedRemoteHerdr> {
     })
 }
 
-fn detect_remote_platform(target: &str) -> io::Result<RemotePlatform> {
+pub(crate) fn detect_remote_platform(target: &str) -> io::Result<RemotePlatform> {
     let output = ssh_output(target, "uname -s; uname -m")?;
     if !output.status.success() {
         return Err(command_failed("remote platform detection failed", &output));
@@ -381,7 +381,7 @@ fn detect_remote_platform(target: &str) -> io::Result<RemotePlatform> {
     })
 }
 
-fn remote_binary_on_path(
+pub(crate) fn remote_binary_on_path(
     target: &str,
     remote_herdr: &RemoteHerdr,
 ) -> io::Result<Option<RemoteHerdr>> {
@@ -419,7 +419,7 @@ fn remote_herdr_from_path_probe(remote_herdr: &RemoteHerdr, stdout: &str) -> Opt
     Some(remote_herdr.clone().with_shell_path(shell_quote(path)))
 }
 
-fn remote_binary_matches(target: &str, remote_herdr: &RemoteHerdr) -> io::Result<bool> {
+pub(crate) fn remote_binary_matches(target: &str, remote_herdr: &RemoteHerdr) -> io::Result<bool> {
     let command = format!(
         "test -x {0} && {0} --version && {0} status client --json",
         remote_herdr.shell_path
@@ -952,14 +952,14 @@ fn command_failed(context: &str, output: &Output) -> io::Error {
     }
 }
 
-struct SshStdioBridge {
+pub(crate) struct SshStdioBridge {
     local_socket: PathBuf,
     should_stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl SshStdioBridge {
-    fn start(
+    pub(crate) fn start(
         target: String,
         remote_herdr: RemoteHerdr,
         local_socket: PathBuf,
@@ -1178,6 +1178,49 @@ fn sanitize_path_component(input: &str) -> String {
         .collect();
 
     sanitized.trim_matches('-').chars().take(32).collect()
+}
+
+/// Non-interactively check that the correct herdr version is available on `target`.
+/// Returns the remote binary descriptor on success. If not installed or wrong version,
+/// returns an error telling the user to run `herdr --remote target` interactively first.
+pub(crate) fn check_remote_herdr_available(target: &str) -> io::Result<RemoteHerdr> {
+    let platform = detect_remote_platform(target)?;
+    let remote_herdr = RemoteHerdr::for_platform(platform);
+    if let Some(path_herdr) = remote_binary_on_path(target, &remote_herdr)? {
+        return Ok(path_herdr);
+    }
+    if remote_binary_matches(target, &remote_herdr)? {
+        return Ok(remote_herdr);
+    }
+    Err(io::Error::other(format!(
+        "herdr is not installed on {target} or is the wrong version; \
+         run `herdr --remote {target}` from an interactive terminal to install it"
+    )))
+}
+
+/// Derive a local Unix socket path for a per-workspace remote proxy connection.
+/// Uses a "proxy" prefix distinct from the "remote" session bridge paths.
+pub(crate) fn proxy_socket_path(host: &str, session_name: &str) -> PathBuf {
+    let pid = std::process::id();
+    let host_clean = sanitize_path_component(host);
+    let session_clean = sanitize_path_component(session_name);
+
+    let tmpdir = std::env::temp_dir();
+    let readable = tmpdir.join(format!(
+        "herdr-proxy-{pid}-{host_clean}-{session_clean}.sock"
+    ));
+    if fits_unix_socket_path(&readable) {
+        return readable;
+    }
+
+    let host_prefix: String = host_clean.chars().take(8).collect();
+    let hash = short_socket_hash(host, session_name);
+    let short_name = format!("herdr-p-{pid}-{host_prefix}-{hash}.sock");
+    let short_in_tmp = tmpdir.join(&short_name);
+    if fits_unix_socket_path(&short_in_tmp) {
+        return short_in_tmp;
+    }
+    PathBuf::from("/tmp").join(short_name)
 }
 
 #[cfg(test)]

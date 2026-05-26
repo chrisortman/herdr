@@ -1435,6 +1435,9 @@ impl AppState {
             }
             AppEvent::WorktreeAddFinished(_) => Vec::new(),
             AppEvent::WorktreeRemoveFinished(_) => Vec::new(),
+            // Handled by the server event loop, not by AppState.
+            AppEvent::RemoteFrame { .. } => Vec::new(),
+            AppEvent::RemoteProxyDisconnected { .. } => Vec::new(),
         }
     }
 

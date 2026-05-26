@@ -41,6 +41,7 @@ mod protocol;
 mod raw_input;
 mod release_notes;
 mod remote;
+mod remote_proxy;
 mod selection;
 mod server;
 mod session;

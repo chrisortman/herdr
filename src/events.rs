@@ -77,4 +77,11 @@ pub enum AppEvent {
     WorktreeAddFinished(WorktreeAddResult),
     /// Background `git worktree remove` completed.
     WorktreeRemoveFinished(WorktreeRemoveResult),
+    /// A rendered frame arrived from a remote workspace proxy.
+    RemoteFrame {
+        host: String,
+        frame: crate::protocol::FrameData,
+    },
+    /// A remote workspace proxy connection was lost.
+    RemoteProxyDisconnected { host: String },
 }
