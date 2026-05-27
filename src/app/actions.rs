@@ -1438,6 +1438,7 @@ impl AppState {
             // Handled by the server event loop, not by AppState.
             AppEvent::RemoteFrame { .. } => Vec::new(),
             AppEvent::RemoteProxyDisconnected { .. } => Vec::new(),
+            AppEvent::RemoteWorkspaceConnected { .. } => Vec::new(),
         }
     }
 

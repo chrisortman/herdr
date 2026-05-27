@@ -262,6 +262,7 @@ pub struct Keybinds {
     pub open_worktree: ActionKeybinds,
     pub remove_worktree: ActionKeybinds,
     pub rename_workspace: ActionKeybinds,
+    pub new_remote_workspace: ActionKeybinds,
     pub close_workspace: ActionKeybinds,
     pub workspace_picker: ActionKeybinds,
     pub goto: ActionKeybinds,
@@ -436,6 +437,10 @@ impl Config {
             open_worktree: action!("keys.open_worktree", &self.keys.open_worktree),
             remove_worktree: action!("keys.remove_worktree", &self.keys.remove_worktree),
             rename_workspace: action!("keys.rename_workspace", &self.keys.rename_workspace),
+            new_remote_workspace: action!(
+                "keys.new_remote_workspace",
+                &self.keys.new_remote_workspace
+            ),
             close_workspace: action!("keys.close_workspace", &self.keys.close_workspace),
             workspace_picker: action!("keys.workspace_picker", &self.keys.workspace_picker),
             goto: action!("keys.goto", &self.keys.goto),

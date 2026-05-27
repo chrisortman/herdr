@@ -280,6 +280,13 @@ pub(crate) fn handle_keybind_help_key(state: &mut AppState, key: KeyEvent) {
     }
 }
 
+pub(super) fn open_create_remote_workspace(state: &mut AppState) {
+    state.rename_pane_target = None;
+    state.name_input = String::new();
+    state.name_input_replace_on_type = false;
+    state.mode = Mode::CreateRemoteWorkspace;
+}
+
 pub(super) fn open_rename_workspace(state: &mut AppState, ws_idx: usize) {
     state.selected = ws_idx;
     state.rename_pane_target = None;
@@ -433,6 +440,9 @@ pub(super) fn apply_rename_action(state: &mut AppState, action: ModalAction) {
                             }
                         }
                     }
+                }
+                Mode::CreateRemoteWorkspace if !new_name.is_empty() => {
+                    state.request_create_remote_workspace = Some(new_name);
                 }
                 Mode::RenamePane => {
                     if let (Some(ws_idx), Some(pane_id)) = (state.active, state.rename_pane_target)

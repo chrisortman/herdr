@@ -359,6 +359,12 @@ impl HeadlessServer {
                 needs_render = true;
             }
 
+            if let Some(host) = self.app.state.request_create_remote_workspace.take() {
+                self.app.create_remote_workspace_stub(host.clone());
+                self.app.spawn_remote_proxy_connect(host);
+                needs_render = true;
+            }
+
             if let Some(ws_idx) = self.app.state.request_remove_linked_worktree.take() {
                 self.app.open_remove_linked_worktree_confirmation(ws_idx);
                 needs_render = true;
@@ -1100,6 +1106,31 @@ impl HeadlessServer {
                     );
                 }
 
+                true
+            }
+            AppEvent::RemoteWorkspaceConnected { host, result: Ok(_) } => {
+                info!(%host, "remote workspace proxy ready");
+                // Extract ownership from `ev` to insert the proxy.
+                let AppEvent::RemoteWorkspaceConnected { host: owned_host, result: Ok(proxy_box) } = ev else { unreachable!() };
+                self.app.remote_proxies.insert(owned_host.clone(), proxy_box.0);
+                let is_active = self.app.state.active
+                    .and_then(|idx| self.app.state.workspaces.get(idx))
+                    .is_some_and(|ws| {
+                        matches!(&ws.location, crate::workspace::WorkspaceLocation::Remote { host: h } if h == &owned_host)
+                    });
+                if is_active {
+                    self.app.state.mode = app::Mode::Terminal;
+                }
+                true
+            }
+            AppEvent::RemoteWorkspaceConnected { host, result: Err(msg) } => {
+                warn!(%host, %msg, "remote workspace proxy connection failed");
+                self.app.state.toast = Some(crate::app::state::ToastNotification {
+                    kind: crate::app::state::ToastKind::NeedsAttention,
+                    title: format!("Failed to connect to {host}"),
+                    context: msg.clone(),
+                    target: None,
+                });
                 true
             }
             AppEvent::RemoteFrame { host, frame } => {

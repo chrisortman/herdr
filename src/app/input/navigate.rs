@@ -467,6 +467,7 @@ pub(crate) fn handle_navigate_key(state: &mut AppState, key: KeyEvent) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavigateAction {
     NewWorkspace,
+    NewRemoteWorkspace,
     NewWorktree,
     OpenWorktree,
     RemoveWorktree,
@@ -569,6 +570,7 @@ fn action_for_key(
         (&kb.settings, NavigateAction::Settings),
         (&kb.workspace_picker, NavigateAction::WorkspacePicker),
         (&kb.new_workspace, NavigateAction::NewWorkspace),
+        (&kb.new_remote_workspace, NavigateAction::NewRemoteWorkspace),
         (&kb.new_worktree, NavigateAction::NewWorktree),
         (&kb.open_worktree, NavigateAction::OpenWorktree),
         (&kb.remove_worktree, NavigateAction::RemoveWorktree),
@@ -648,6 +650,9 @@ pub(super) fn execute_navigate_action_in_context(
         NavigateAction::NewWorkspace => {
             state.request_new_workspace = true;
             leave_navigate_mode(state);
+        }
+        NavigateAction::NewRemoteWorkspace => {
+            super::modal::open_create_remote_workspace(state);
         }
         NavigateAction::NewWorktree => {
             if let Some(ws_idx) = workspace_action_target(state, context)

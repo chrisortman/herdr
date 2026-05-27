@@ -898,7 +898,13 @@ fn render_workspace_list(
         };
 
         let (icon, icon_style) = state_dot(agg_state, agg_seen, p);
-        let label = ws.display_name_from(&app.terminals, terminal_runtimes);
+        let base_label = ws.display_name_from(&app.terminals, terminal_runtimes);
+        let label = match &ws.location {
+            crate::workspace::WorkspaceLocation::Remote { host } => {
+                format!("{} [{}]", base_label, host)
+            }
+            crate::workspace::WorkspaceLocation::Local => base_label,
+        };
         let mut line1 = Vec::new();
         let mut show_workspace_icon = true;
         if card.indented {

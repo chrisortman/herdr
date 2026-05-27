@@ -84,4 +84,9 @@ pub enum AppEvent {
     },
     /// A remote workspace proxy connection was lost.
     RemoteProxyDisconnected { host: String },
+    /// Background proxy connection attempt completed (success or failure).
+    RemoteWorkspaceConnected {
+        host: String,
+        result: Result<crate::remote_proxy::RemoteProxyBox, String>,
+    },
 }

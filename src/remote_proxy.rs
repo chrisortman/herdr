@@ -11,11 +11,11 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::events::AppEvent;
 use crate::protocol::{
-    self, ClientKeybindings, ClientMessage, FrameData, RenderEncoding, ServerMessage,
+    self, ClientKeybindings, ClientMessage, RenderEncoding, ServerMessage,
     MAX_FRAME_SIZE, PROTOCOL_VERSION,
 };
 use crate::remote::{
@@ -25,6 +25,15 @@ use crate::remote::{
 const PROXY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROXY_CONNECT_RETRY: Duration = Duration::from_millis(100);
 const PROXY_CONNECT_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Newtype wrapper so `RemoteWorkspaceProxy` can travel through the `AppEvent` channel.
+pub(crate) struct RemoteProxyBox(pub(crate) RemoteWorkspaceProxy);
+
+impl std::fmt::Debug for RemoteProxyBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RemoteProxyBox({})", self.0.host)
+    }
+}
 
 /// A live connection from the local server to a remote herdr server.
 ///
@@ -76,7 +85,7 @@ impl RemoteWorkspaceProxy {
         };
 
         // Perform the herdr client handshake.
-        let mut stream = do_handshake(stream, cols, rows)?;
+        let stream = do_handshake(stream, cols, rows)?;
 
         // Clone the stream: writer thread owns one end, reader thread owns the other.
         let write_stream = stream.try_clone()?;

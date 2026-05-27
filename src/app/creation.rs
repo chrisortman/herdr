@@ -160,6 +160,74 @@ impl App {
         Ok(idx)
     }
 
+    /// Create a workspace stub for a remote host (no local PTY).
+    ///
+    /// The stub appears in the sidebar immediately. The proxy connection is
+    /// initiated separately via `spawn_remote_proxy_connect`.
+    pub(crate) fn create_remote_workspace_stub(&mut self, host: String) -> usize {
+        let cwd = self
+            .workspace_creation_source()
+            .and_then(|ws_idx| self.seed_cwd_from_workspace(ws_idx))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
+        let (rows, cols) = self.state.estimate_pane_size();
+        match Workspace::new(
+            cwd,
+            rows,
+            cols,
+            self.state.pane_scrollback_limit_bytes,
+            self.state.host_terminal_theme,
+            &self.state.default_shell,
+            self.event_tx.clone(),
+            self.render_notify.clone(),
+            self.render_dirty.clone(),
+        ) {
+            Ok((mut ws, terminal, runtime)) => {
+                ws.location = crate::workspace::WorkspaceLocation::Remote { host };
+                self.terminal_runtimes.insert(terminal.id.clone(), runtime);
+                self.state.terminals.insert(terminal.id.clone(), terminal);
+                self.state.workspaces.push(ws);
+                let idx = self.state.workspaces.len() - 1;
+                let workspace_id = self.state.workspaces[idx].id.clone();
+                let root_pane = self.state.workspaces[idx].tabs[0].root_pane.raw();
+                crate::logging::workspace_created(&workspace_id, root_pane);
+                self.state.switch_workspace(idx);
+                self.state.mode = Mode::Navigate;
+                self.schedule_session_save();
+                idx
+            }
+            Err(e) => {
+                error!(err = %e, "failed to create remote workspace stub");
+                self.state.mode = Mode::Navigate;
+                self.state.workspaces.len().saturating_sub(1)
+            }
+        }
+    }
+
+    /// Spawn a background thread that connects to `host` and sends
+    /// `AppEvent::RemoteWorkspaceConnected` with the result.
+    pub(crate) fn spawn_remote_proxy_connect(&self, host: String) {
+        let event_tx = self.event_tx.clone();
+        let (cols, rows) = self.state.estimate_pane_size();
+        let session_name = crate::session::active_name()
+            .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
+        std::thread::spawn(move || {
+            let result =
+                crate::remote_proxy::RemoteWorkspaceProxy::connect(
+                    host.clone(),
+                    session_name,
+                    cols,
+                    rows,
+                    event_tx.clone(),
+                )
+                .map(crate::remote_proxy::RemoteProxyBox)
+                .map_err(|e| e.to_string());
+            let _ = event_tx.blocking_send(crate::events::AppEvent::RemoteWorkspaceConnected {
+                host,
+                result,
+            });
+        });
+    }
+
     pub(super) fn collect_panes_for_workspace(
         &self,
         workspace_id: Option<&str>,
