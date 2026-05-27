@@ -1,2 +1,4 @@
 [tools]
-zig = "latest"
+"cargo:cargo-nextest" = "latest"
+just = "latest"
+zig = "0.15.2"
