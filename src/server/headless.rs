@@ -1108,11 +1108,22 @@ impl HeadlessServer {
 
                 true
             }
-            AppEvent::RemoteWorkspaceConnected { host, result: Ok(_) } => {
+            AppEvent::RemoteWorkspaceConnected {
+                host,
+                result: Ok(_),
+            } => {
                 info!(%host, "remote workspace proxy ready");
                 // Extract ownership from `ev` to insert the proxy.
-                let AppEvent::RemoteWorkspaceConnected { host: owned_host, result: Ok(proxy_box) } = ev else { unreachable!() };
-                self.app.remote_proxies.insert(owned_host.clone(), proxy_box.0);
+                let AppEvent::RemoteWorkspaceConnected {
+                    host: owned_host,
+                    result: Ok(proxy_box),
+                } = ev
+                else {
+                    unreachable!()
+                };
+                self.app
+                    .remote_proxies
+                    .insert(owned_host.clone(), proxy_box.0);
                 let is_active = self.app.state.active
                     .and_then(|idx| self.app.state.workspaces.get(idx))
                     .is_some_and(|ws| {
@@ -1123,7 +1134,10 @@ impl HeadlessServer {
                 }
                 true
             }
-            AppEvent::RemoteWorkspaceConnected { host, result: Err(msg) } => {
+            AppEvent::RemoteWorkspaceConnected {
+                host,
+                result: Err(msg),
+            } => {
                 warn!(%host, %msg, "remote workspace proxy connection failed");
                 self.app.state.toast = Some(crate::app::state::ToastNotification {
                     kind: crate::app::state::ToastKind::NeedsAttention,
@@ -1941,33 +1955,35 @@ impl HeadlessServer {
                                 &self.app.terminal_runtimes,
                             );
                             FrameData::from_ratatui_buffer_with_hyperlinks(
-                                &buffer, cursor, &hyperlinks,
+                                &buffer,
+                                cursor,
+                                &hyperlinks,
                             )
                         }
                     } else {
-                    let (buffer, cursor) =
-                        if self.app.state.kitty_graphics_enabled && cell_size.is_known() {
-                            crate::server::render_stream::render_virtual_with_runtime_registry(
-                                &mut self.app.state,
-                                &self.app.terminal_runtimes,
-                                area,
-                                is_foreground,
-                                cell_size,
-                            )
-                        } else {
-                            crate::server::render_stream::render_virtual_with_runtime_registry(
-                                &mut self.app.state,
-                                &self.app.terminal_runtimes,
-                                area,
-                                is_foreground,
-                                crate::kitty_graphics::HostCellSize::default(),
-                            )
-                        };
-                    let hyperlinks = crate::server::render_stream::visible_hyperlinks(
-                        &self.app.state,
-                        &self.app.terminal_runtimes,
-                    );
-                    FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &hyperlinks)
+                        let (buffer, cursor) =
+                            if self.app.state.kitty_graphics_enabled && cell_size.is_known() {
+                                crate::server::render_stream::render_virtual_with_runtime_registry(
+                                    &mut self.app.state,
+                                    &self.app.terminal_runtimes,
+                                    area,
+                                    is_foreground,
+                                    cell_size,
+                                )
+                            } else {
+                                crate::server::render_stream::render_virtual_with_runtime_registry(
+                                    &mut self.app.state,
+                                    &self.app.terminal_runtimes,
+                                    area,
+                                    is_foreground,
+                                    crate::kitty_graphics::HostCellSize::default(),
+                                )
+                            };
+                        let hyperlinks = crate::server::render_stream::visible_hyperlinks(
+                            &self.app.state,
+                            &self.app.terminal_runtimes,
+                        );
+                        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, cursor, &hyperlinks)
                     }
                 }
                 ClientConnectionMode::TerminalAttach { terminal_id } => {
@@ -2463,6 +2479,7 @@ mod tests {
             should_quit: Arc::new(AtomicBool::new(false)),
             server_event_rx,
             server_event_tx,
+            last_remote_frames: HashMap::new(),
         }
     }
 

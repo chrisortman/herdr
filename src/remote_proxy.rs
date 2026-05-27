@@ -15,12 +15,10 @@ use tracing::{debug, info, warn};
 
 use crate::events::AppEvent;
 use crate::protocol::{
-    self, ClientKeybindings, ClientMessage, RenderEncoding, ServerMessage,
-    MAX_FRAME_SIZE, PROTOCOL_VERSION,
+    self, ClientKeybindings, ClientMessage, RenderEncoding, ServerMessage, MAX_FRAME_SIZE,
+    PROTOCOL_VERSION,
 };
-use crate::remote::{
-    check_remote_herdr_available, proxy_socket_path, SshStdioBridge,
-};
+use crate::remote::{check_remote_herdr_available, proxy_socket_path, SshStdioBridge};
 
 const PROXY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROXY_CONNECT_RETRY: Duration = Duration::from_millis(100);
@@ -172,11 +170,7 @@ fn do_handshake(mut stream: UnixStream, cols: u16, rows: u16) -> io::Result<Unix
 // Writer thread
 // ---------------------------------------------------------------------------
 
-fn writer_thread(
-    mut stream: UnixStream,
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    host: String,
-) {
+fn writer_thread(mut stream: UnixStream, rx: std::sync::mpsc::Receiver<Vec<u8>>, host: String) {
     for msg_bytes in rx {
         // Write a length-prefixed frame.
         if stream.write_all(&msg_bytes).is_err() {

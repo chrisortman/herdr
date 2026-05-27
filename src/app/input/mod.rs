@@ -68,9 +68,7 @@ impl App {
                     Mode::RenameWorkspace
                     | Mode::RenameTab
                     | Mode::RenamePane
-                    | Mode::CreateRemoteWorkspace => {
-                        handle_rename_key(&mut self.state, key_event)
-                    }
+                    | Mode::CreateRemoteWorkspace => handle_rename_key(&mut self.state, key_event),
                     Mode::NewLinkedWorktree => self.handle_worktree_create_key(key_event),
                     Mode::OpenExistingWorktree => self.handle_worktree_open_key(key_event),
                     Mode::ConfirmRemoveWorktree => self.handle_worktree_remove_key(key_event),

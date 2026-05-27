@@ -5,7 +5,8 @@
       "Bash(mise list *)",
       "Bash(mise where *)",
       "Bash(ZIG=\"$\\(mise where zig@0.15.2\\)/bin/zig\" cargo check)",
-      "Bash(jj status *)"
+      "Bash(jj status *)",
+      "Bash(just lint:*)"
     ]
   }
 }

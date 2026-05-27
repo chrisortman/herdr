@@ -93,7 +93,8 @@ pub struct App {
     pub(crate) local_terminal_notifications: bool,
     pub(crate) config_reloaded_from_disk: bool,
     /// Active SSH proxy connections keyed by SSH host string.
-    pub(crate) remote_proxies: std::collections::HashMap<String, crate::remote_proxy::RemoteWorkspaceProxy>,
+    pub(crate) remote_proxies:
+        std::collections::HashMap<String, crate::remote_proxy::RemoteWorkspaceProxy>,
 }
 
 pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;

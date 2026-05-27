@@ -211,20 +211,17 @@ impl App {
         let session_name = crate::session::active_name()
             .unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_string());
         std::thread::spawn(move || {
-            let result =
-                crate::remote_proxy::RemoteWorkspaceProxy::connect(
-                    host.clone(),
-                    session_name,
-                    cols,
-                    rows,
-                    event_tx.clone(),
-                )
-                .map(crate::remote_proxy::RemoteProxyBox)
-                .map_err(|e| e.to_string());
-            let _ = event_tx.blocking_send(crate::events::AppEvent::RemoteWorkspaceConnected {
-                host,
-                result,
-            });
+            let result = crate::remote_proxy::RemoteWorkspaceProxy::connect(
+                host.clone(),
+                session_name,
+                cols,
+                rows,
+                event_tx.clone(),
+            )
+            .map(crate::remote_proxy::RemoteProxyBox)
+            .map_err(|e| e.to_string());
+            let _ = event_tx
+                .blocking_send(crate::events::AppEvent::RemoteWorkspaceConnected { host, result });
         });
     }
 
