@@ -97,6 +97,10 @@ pub(super) fn keybind_help_groups(
         (keybind_label(&kb.workspace_picker), "workspace navigation"),
         (keybind_label(&kb.goto), "session navigator"),
         (keybind_label(&kb.new_workspace), "new workspace"),
+        (
+            keybind_label(&kb.new_remote_workspace),
+            "new remote workspace",
+        ),
         (keybind_label(&kb.new_worktree), "new worktree"),
         (keybind_label(&kb.open_worktree), "open worktree"),
         (
