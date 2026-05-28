@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -19,7 +19,16 @@ pub(crate) fn toast_notification_rect(
 ) -> Rect {
     let content_width = (toast.title.len().max(toast.context.len()) as u16) + 4;
     let width = content_width.saturating_add(2).min(area.width);
-    let height = 4u16.min(area.height);
+    // Inner width available for context text (subtract 2 for borders, 2 for left padding)
+    let inner_width = width.saturating_sub(4).max(1) as usize;
+    // Calculate wrapped lines needed for the context (prefix "  " = 2 chars)
+    let context_lines = if toast.context.is_empty() {
+        1
+    } else {
+        ((toast.context.len() + 2).div_ceil(inner_width)).max(1) as u16
+    };
+    // 2 for borders + 1 for title + context lines, capped at 8
+    let height = (3 + context_lines).min(8).min(area.height);
     let x = area.x + area.width.saturating_sub(width);
     let y = area.y
         + area
@@ -54,8 +63,8 @@ pub(super) fn render_toast_notification(
         return;
     }
 
-    let [title_row, context_row] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    let [title_row, context_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
 
     let title = Line::from(vec![
         Span::styled("●", Style::default().fg(dot_color)),
@@ -71,7 +80,10 @@ pub(super) fn render_toast_notification(
     ]);
 
     frame.render_widget(Paragraph::new(title), title_row);
-    frame.render_widget(Paragraph::new(context), context_row);
+    frame.render_widget(
+        Paragraph::new(context).wrap(Wrap { trim: false }),
+        context_area,
+    );
 }
 
 pub(super) fn render_config_diagnostic(frame: &mut Frame, area: Rect, message: &str, p: &Palette) {

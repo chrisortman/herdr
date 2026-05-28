@@ -1055,6 +1055,40 @@ mod tests {
     }
 
     #[test]
+    fn new_remote_workspace_opens_dialog_from_navigate() {
+        let mut state = state_with_workspaces(&["test"]);
+        state.keybinds.new_remote_workspace =
+            crate::config::ActionKeybinds::prefix("shift+s");
+
+        handle_navigate_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SHIFT),
+        );
+
+        assert_eq!(state.mode, Mode::CreateRemoteWorkspace);
+        assert!(state.name_input.is_empty());
+    }
+
+    #[test]
+    fn new_remote_workspace_opens_dialog_from_prefix() {
+        let mut state = state_with_workspaces(&["test"]);
+        state.mode = Mode::Prefix;
+        state.keybinds.new_remote_workspace =
+            crate::config::ActionKeybinds::prefix("shift+s");
+
+        let mut terminal_runtimes = TerminalRuntimeRegistry::new();
+        execute_navigate_action_in_context(
+            &mut state,
+            &mut terminal_runtimes,
+            NavigateAction::NewRemoteWorkspace,
+            ActionContext::Prefix,
+        );
+
+        assert_eq!(state.mode, Mode::CreateRemoteWorkspace);
+        assert!(state.name_input.is_empty());
+    }
+
+    #[test]
     fn custom_new_worktree_key_requests_selected_workspace() {
         let mut state = state_with_workspaces(&["main", "scratch"]);
         state.workspaces[1].identity_cwd = unique_temp_path("navigate-new-worktree-selected");

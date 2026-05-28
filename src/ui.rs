@@ -1087,4 +1087,31 @@ mod tests {
             .iter()
             .any(|(key, label)| key == "prefix+l" && *label == "focus pane right"));
     }
+
+    #[test]
+    fn create_remote_workspace_mode_renders_dialog() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![crate::workspace::Workspace::test_new("test")];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::CreateRemoteWorkspace;
+
+        compute_view(&mut app, Rect::new(0, 0, 80, 24));
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(&app, frame)).unwrap();
+
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            rendered.contains("new remote workspace"),
+            "dialog title not found in rendered output"
+        );
+    }
 }
