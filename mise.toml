@@ -1,4 +1,5 @@
 [tools]
 "cargo:cargo-nextest" = "latest"
 just = "latest"
+rust = "1.96.1"
 zig = "0.15.2"
