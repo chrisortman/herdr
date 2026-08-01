@@ -300,6 +300,7 @@ fn restore_with_imports_and_failures(
         }
     }
     crate::workspace::reserve_workspace_ids(&workspaces);
+    crate::workspace::reconcile_jj_workspace_memberships(&mut workspaces);
     ((workspaces, terminals, terminal_runtimes), failed_imports)
 }
 
@@ -405,6 +406,7 @@ fn restore_workspace(
     let worktree_space = restored_worktree_space_membership(snap.worktree_space.clone());
     let (cached_git_space, cached_auto_label, cached_git_status_key) =
         crate::workspace::discover_workspace_git_identity(&snap.identity_cwd);
+    let cached_jj_space = crate::workspace::jj_space_metadata(&snap.identity_cwd);
 
     (
         Some(Workspace {
@@ -417,6 +419,7 @@ fn restore_workspace(
             cached_git_branch: crate::workspace::git_branch(&snap.identity_cwd),
             cached_git_ahead_behind: None,
             cached_git_space,
+            cached_jj_space,
             worktree_space,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
@@ -438,8 +441,10 @@ fn restored_worktree_space_membership(
 ) -> Option<crate::workspace::WorktreeSpaceMembership> {
     space.filter(|space| {
         space.checkout_path.exists()
-            && crate::workspace::git_space_metadata(&space.checkout_path)
+            && (crate::workspace::git_space_metadata(&space.checkout_path)
                 .is_some_and(|current| current.key == space.key)
+                || crate::workspace::jj_space_metadata(&space.checkout_path)
+                    .is_some_and(|current| current.key == space.key))
     })
 }
 
@@ -989,6 +994,125 @@ mod tests {
             resolve_restored_pane(Some(1), &id_map, &surviving, &pane_ids),
             Some(first)
         );
+    }
+
+    fn minimal_workspace_snapshot(id: &str, cwd: std::path::PathBuf) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            id: Some(id.into()),
+            custom_name: None,
+            identity_cwd: cwd.clone(),
+            worktree_space: None,
+            public_pane_numbers: HashMap::new(),
+            next_public_pane_number: 0,
+            public_tab_numbers: Vec::new(),
+            next_public_tab_number: 0,
+            tabs: vec![TabSnapshot {
+                custom_name: None,
+                layout: LayoutSnapshot::Pane(0),
+                panes: HashMap::from([(
+                    0,
+                    super::super::snapshot::PaneSnapshot {
+                        cwd,
+                        label: None,
+                        agent_name: None,
+                        managed_agent_kind: None,
+                        agent_session: None,
+                        launch_argv: None,
+                    },
+                )]),
+                zoomed: false,
+                focused: Some(0),
+                root_pane: Some(0),
+            }],
+            active_tab: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_reconciles_jj_workspace_memberships_across_restored_workspaces() {
+        let parent_dir = std::env::temp_dir().join(format!(
+            "herdr-restore-jj-reconcile-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let primary_root = parent_dir.join("main");
+        let secondary_root = parent_dir.join("child");
+        std::fs::create_dir_all(primary_root.join(".jj").join("repo")).unwrap();
+        std::fs::create_dir_all(secondary_root.join(".jj")).unwrap();
+        std::fs::write(
+            secondary_root.join(".jj").join("repo"),
+            "../../main/.jj/repo",
+        )
+        .unwrap();
+
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![
+                minimal_workspace_snapshot("w1", primary_root.clone()),
+                minimal_workspace_snapshot("w2", secondary_root.clone()),
+            ],
+            active: Some(0),
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: Default::default(),
+        };
+        let (events, _event_rx) = mpsc::channel(4);
+
+        let (workspaces, _terminals, _runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+
+        assert_eq!(workspaces.len(), 2);
+        let primary_membership = workspaces[0]
+            .worktree_space()
+            .expect("primary should gain membership via restore-time reconciliation");
+        let secondary_membership = workspaces[1]
+            .worktree_space()
+            .expect("secondary should gain membership via restore-time reconciliation");
+        assert!(!primary_membership.is_linked_worktree);
+        assert!(secondary_membership.is_linked_worktree);
+        assert_eq!(primary_membership.key, secondary_membership.key);
+
+        std::fs::remove_dir_all(&parent_dir).ok();
+    }
+
+    #[test]
+    fn restored_worktree_space_membership_accepts_jj_matched_checkout() {
+        let root = std::env::temp_dir().join(format!(
+            "herdr-restore-jj-worktree-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(root.join(".jj").join("repo")).unwrap();
+        let key = std::fs::canonicalize(root.join(".jj").join("repo"))
+            .unwrap()
+            .display()
+            .to_string();
+        let membership = crate::workspace::WorktreeSpaceMembership {
+            key,
+            label: "herdr".into(),
+            repo_root: root.clone(),
+            checkout_path: root.clone(),
+            is_linked_worktree: false,
+        };
+
+        assert_eq!(
+            restored_worktree_space_membership(Some(membership.clone())),
+            Some(membership)
+        );
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

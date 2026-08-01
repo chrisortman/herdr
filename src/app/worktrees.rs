@@ -11,6 +11,23 @@ use crate::events::AppEvent;
 use crate::events::{WorktreeAddResult, WorktreeRemoveResult};
 
 impl App {
+    /// Links a freshly created/opened workspace at `ws_idx` to an already-open
+    /// sibling that belongs to the same jj workspace group, if any, so jj
+    /// workspaces manually created outside Herdr (`jj workspace add`) nest in
+    /// the sidebar the same way linked git worktrees do. No-op unless the
+    /// workspace has jj space metadata and a matching sibling is open.
+    pub(crate) fn reconcile_jj_workspace_membership(&mut self, ws_idx: usize) {
+        let Some(plan) =
+            crate::workspace::jj_workspace_membership_plan(&self.state.workspaces, ws_idx)
+        else {
+            return;
+        };
+        self.set_worktree_membership(plan.target_idx, plan.target_membership, true);
+        if let Some(sibling_membership) = plan.sibling_membership {
+            self.set_worktree_membership(plan.sibling_idx, sibling_membership, true);
+        }
+    }
+
     fn worktree_source_metadata(
         &self,
         ws_idx: usize,
@@ -2390,5 +2407,61 @@ mod tests {
             cfg!(windows)
         );
         assert!(App::should_shutdown_workspace_terminal_runtimes_for_worktree_remove(true));
+    }
+
+    /// Hand-builds jj's on-disk workspace shape (see
+    /// `workspace::jj::discovery` tests for why this avoids shelling out to a
+    /// real `jj` binary) so opening two ordinary workspaces at these paths
+    /// exercises the same detection + nesting path a manually-created
+    /// `jj workspace add` would.
+    fn create_primary_jj_workspace(root: &std::path::Path) {
+        std::fs::create_dir_all(root.join(".jj").join("repo")).unwrap();
+    }
+
+    fn create_secondary_jj_workspace(root: &std::path::Path, primary_root: &std::path::Path) {
+        let jj_dir = root.join(".jj");
+        std::fs::create_dir_all(&jj_dir).unwrap();
+        let pointer = format!(
+            "../../{}/.jj/repo",
+            primary_root.file_name().unwrap().to_str().unwrap()
+        );
+        std::fs::write(jj_dir.join("repo"), pointer).unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_a_manually_created_jj_workspace_nests_it_under_its_parent() {
+        let parent_dir = unique_temp_path("jj-nesting-parent");
+        let primary_root = parent_dir.join("main");
+        let secondary_root = parent_dir.join("child");
+        std::fs::create_dir_all(&primary_root).unwrap();
+        std::fs::create_dir_all(&secondary_root).unwrap();
+        create_primary_jj_workspace(&primary_root);
+        create_secondary_jj_workspace(&secondary_root, &primary_root);
+
+        let mut app = app_for_worktree_tests();
+        let primary_idx = app
+            .create_workspace_with_options(primary_root.clone(), true)
+            .expect("open primary jj workspace");
+        // The primary was opened alone; nothing to nest under yet.
+        assert!(app.state.workspaces[primary_idx].worktree_space().is_none());
+
+        let secondary_idx = app
+            .create_workspace_with_options(secondary_root.clone(), true)
+            .expect("open secondary jj workspace");
+
+        let primary_membership = app.state.workspaces[primary_idx]
+            .worktree_space()
+            .expect("primary gained membership once a sibling opened")
+            .clone();
+        let secondary_membership = app.state.workspaces[secondary_idx]
+            .worktree_space()
+            .expect("secondary detected and nested")
+            .clone();
+
+        assert!(!primary_membership.is_linked_worktree);
+        assert!(secondary_membership.is_linked_worktree);
+        assert_eq!(primary_membership.key, secondary_membership.key);
+
+        let _ = std::fs::remove_dir_all(parent_dir);
     }
 }

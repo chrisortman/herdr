@@ -17,6 +17,7 @@ use crate::terminal::{TerminalId, TerminalRuntime, TerminalRuntimeRegistry, Term
 
 mod aggregate;
 mod git;
+mod jj;
 mod tab;
 
 #[cfg(test)]
@@ -28,6 +29,7 @@ pub use self::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
         git_status_cache_key, GitSpaceMetadata, GitStatusCacheEntry, GitStatusRefreshDemand,
     },
+    jj::{jj_space_metadata, JjSpaceMetadata},
     tab::{NewPane, Tab},
 };
 
@@ -38,6 +40,86 @@ pub struct WorktreeSpaceMembership {
     pub repo_root: PathBuf,
     pub checkout_path: PathBuf,
     pub is_linked_worktree: bool,
+}
+
+fn worktree_space_membership_from_jj(space: &JjSpaceMetadata) -> WorktreeSpaceMembership {
+    WorktreeSpaceMembership {
+        key: space.key.clone(),
+        label: space.repo_name.clone(),
+        repo_root: space.repo_root.clone(),
+        checkout_path: PathBuf::from(&space.checkout_key),
+        is_linked_worktree: space.is_linked_worktree,
+    }
+}
+
+/// A pending pair of [`WorktreeSpaceMembership`] assignments discovered by
+/// [`jj_workspace_membership_plan`]: the freshly detected `target` workspace,
+/// plus a `sibling` workspace already open that shares the same jj store
+/// identity. `sibling_membership` is `None` when the sibling already has an
+/// explicit membership (which is left untouched).
+pub(crate) struct JjMembershipPlan {
+    pub target_idx: usize,
+    pub target_membership: WorktreeSpaceMembership,
+    pub sibling_idx: usize,
+    pub sibling_membership: Option<WorktreeSpaceMembership>,
+}
+
+/// Finds whether `workspaces[target_idx]` belongs to the same jj workspace
+/// group as another already-open workspace, matched purely by jj's shared
+/// on-disk store identity (`JjSpaceMetadata::key`) rather than anything a user
+/// had to explicitly declare in Herdr. Returns `None` when the target has no
+/// jj space, already has an explicit worktree membership, or no sibling is
+/// currently open.
+pub(crate) fn jj_workspace_membership_plan(
+    workspaces: &[Workspace],
+    target_idx: usize,
+) -> Option<JjMembershipPlan> {
+    let target = workspaces.get(target_idx)?;
+    if target.worktree_space().is_some() {
+        return None;
+    }
+    let target_space = target.jj_space()?;
+
+    let sibling_idx = workspaces.iter().enumerate().find_map(|(idx, ws)| {
+        (idx != target_idx
+            && (ws
+                .worktree_space()
+                .is_some_and(|member| member.key == target_space.key)
+                || ws
+                    .jj_space()
+                    .is_some_and(|space| space.key == target_space.key)))
+        .then_some(idx)
+    })?;
+
+    let sibling_membership = match workspaces[sibling_idx].worktree_space() {
+        Some(_) => None,
+        None => workspaces[sibling_idx]
+            .jj_space()
+            .map(worktree_space_membership_from_jj),
+    };
+
+    Some(JjMembershipPlan {
+        target_idx,
+        target_membership: worktree_space_membership_from_jj(target_space),
+        sibling_idx,
+        sibling_membership,
+    })
+}
+
+/// Applies [`jj_workspace_membership_plan`] across every workspace in the
+/// slice. Used at session restore, where all workspaces are rebuilt at once
+/// and order isn't meaningful — running it once per index is sufficient since
+/// a match sets membership on both sides immediately.
+pub(crate) fn reconcile_jj_workspace_memberships(workspaces: &mut [Workspace]) {
+    for idx in 0..workspaces.len() {
+        let Some(plan) = jj_workspace_membership_plan(workspaces, idx) else {
+            continue;
+        };
+        workspaces[plan.target_idx].worktree_space = Some(plan.target_membership);
+        if let Some(sibling_membership) = plan.sibling_membership {
+            workspaces[plan.sibling_idx].worktree_space = Some(sibling_membership);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +269,9 @@ pub struct Workspace {
     pub(crate) cached_git_ahead_behind: Option<(usize, usize)>,
     /// Cached derived Git repo metadata for worktree actions and status display.
     pub(crate) cached_git_space: Option<GitSpaceMetadata>,
+    /// Cached derived jj workspace metadata, used only to detect and nest jj
+    /// workspaces; jj has no status/branch display yet.
+    pub(crate) cached_jj_space: Option<JjSpaceMetadata>,
     /// Explicit Herdr-managed worktree grouping provenance.
     pub worktree_space: Option<WorktreeSpaceMembership>,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
@@ -244,6 +329,7 @@ impl Workspace {
         public_pane_numbers.insert(root_pane, 1);
         let (cached_git_space, cached_auto_label, cached_git_status_key) =
             discover_workspace_git_identity(&identity_cwd);
+        let cached_jj_space = jj_space_metadata(&identity_cwd);
         Self {
             id,
             custom_name: label,
@@ -254,6 +340,7 @@ impl Workspace {
             cached_git_branch: git_branch(&identity_cwd),
             cached_git_ahead_behind: None,
             cached_git_space,
+            cached_jj_space,
             worktree_space: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
@@ -431,6 +518,7 @@ impl Workspace {
         public_pane_numbers.insert(tab.root_pane, 1);
         let (cached_git_space, cached_auto_label, cached_git_status_key) =
             discover_workspace_git_identity(&initial_cwd);
+        let cached_jj_space = jj_space_metadata(&initial_cwd);
         Ok((
             Self {
                 id,
@@ -442,6 +530,7 @@ impl Workspace {
                 cached_git_branch: git_branch(&initial_cwd),
                 cached_git_ahead_behind: None,
                 cached_git_space,
+                cached_jj_space,
                 worktree_space: None,
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
@@ -1155,6 +1244,10 @@ impl Workspace {
         self.cached_git_space.as_ref()
     }
 
+    pub fn jj_space(&self) -> Option<&JjSpaceMetadata> {
+        self.cached_jj_space.as_ref()
+    }
+
     pub fn worktree_space(&self) -> Option<&WorktreeSpaceMembership> {
         self.worktree_space.as_ref()
     }
@@ -1277,6 +1370,7 @@ impl Workspace {
             cached_git_branch: git_branch(&identity_cwd),
             cached_git_ahead_behind: None,
             cached_git_space: None,
+            cached_jj_space: None,
             worktree_space: None,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
@@ -1504,6 +1598,117 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn jj_space(key: &str, checkout: &str, is_linked_worktree: bool) -> JjSpaceMetadata {
+        JjSpaceMetadata {
+            key: key.to_string(),
+            checkout_key: checkout.to_string(),
+            repo_name: "herdr".to_string(),
+            repo_root: PathBuf::from("/repo"),
+            is_linked_worktree,
+        }
+    }
+
+    #[test]
+    fn jj_membership_plan_links_matching_parent_and_child() {
+        let mut parent = Workspace::test_new("parent");
+        parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        let mut child = Workspace::test_new("child");
+        child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
+        let workspaces = vec![parent, child];
+
+        let plan = jj_workspace_membership_plan(&workspaces, 1).expect("plan for child");
+
+        assert_eq!(plan.target_idx, 1);
+        assert_eq!(plan.target_membership.key, "store-key");
+        assert!(plan.target_membership.is_linked_worktree);
+        assert_eq!(plan.sibling_idx, 0);
+        let sibling_membership = plan
+            .sibling_membership
+            .expect("parent has no membership yet");
+        assert_eq!(sibling_membership.key, "store-key");
+        assert!(!sibling_membership.is_linked_worktree);
+    }
+
+    #[test]
+    fn jj_membership_plan_does_not_overwrite_existing_sibling_membership() {
+        let mut parent = Workspace::test_new("parent");
+        parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        parent.worktree_space = Some(WorktreeSpaceMembership {
+            key: "store-key".into(),
+            label: "custom".into(),
+            repo_root: "/repo".into(),
+            checkout_path: "/repo/main".into(),
+            is_linked_worktree: false,
+        });
+        let mut child = Workspace::test_new("child");
+        child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
+        let workspaces = vec![parent, child];
+
+        let plan = jj_workspace_membership_plan(&workspaces, 1).expect("plan for child");
+
+        assert_eq!(plan.sibling_idx, 0);
+        assert!(
+            plan.sibling_membership.is_none(),
+            "existing sibling membership must not be clobbered"
+        );
+    }
+
+    #[test]
+    fn jj_membership_plan_returns_none_without_a_match() {
+        let mut lone = Workspace::test_new("lone");
+        lone.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        let workspaces = vec![lone];
+
+        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+    }
+
+    #[test]
+    fn jj_membership_plan_returns_none_without_jj_space() {
+        let plain = Workspace::test_new("plain");
+        let workspaces = vec![plain];
+
+        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+    }
+
+    #[test]
+    fn jj_membership_plan_returns_none_when_already_membershipped() {
+        let mut ws = Workspace::test_new("already-linked");
+        ws.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        ws.worktree_space = Some(WorktreeSpaceMembership {
+            key: "store-key".into(),
+            label: "herdr".into(),
+            repo_root: "/repo".into(),
+            checkout_path: "/repo/main".into(),
+            is_linked_worktree: false,
+        });
+        let workspaces = vec![ws];
+
+        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+    }
+
+    #[test]
+    fn reconcile_jj_workspace_memberships_links_all_matching_workspaces() {
+        let mut parent = Workspace::test_new("parent");
+        parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        let mut child_a = Workspace::test_new("child-a");
+        child_a.cached_jj_space = Some(jj_space("store-key", "/repo/child-a", true));
+        let mut child_b = Workspace::test_new("child-b");
+        child_b.cached_jj_space = Some(jj_space("store-key", "/repo/child-b", true));
+        let mut unrelated = Workspace::test_new("unrelated");
+        unrelated.cached_jj_space = Some(jj_space("other-key", "/other/repo", false));
+        let mut workspaces = vec![parent, child_a, child_b, unrelated];
+
+        reconcile_jj_workspace_memberships(&mut workspaces);
+
+        assert!(!workspaces[0].worktree_space().unwrap().is_linked_worktree);
+        assert!(workspaces[1].worktree_space().unwrap().is_linked_worktree);
+        assert!(workspaces[2].worktree_space().unwrap().is_linked_worktree);
+        assert_eq!(workspaces[0].worktree_space().unwrap().key, "store-key");
+        assert_eq!(workspaces[1].worktree_space().unwrap().key, "store-key");
+        assert_eq!(workspaces[2].worktree_space().unwrap().key, "store-key");
+        assert!(workspaces[3].worktree_space().is_none());
+    }
 
     #[test]
     fn generated_workspace_ids_are_short_base32_handles() {
