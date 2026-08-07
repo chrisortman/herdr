@@ -2181,6 +2181,7 @@ mod tests {
                 branch: Some("render-dirty-test".into()),
                 ahead_behind: Some((1, 0)),
                 space: None,
+                jj_space: None,
             }],
             cache_updates: Vec::new(),
         });

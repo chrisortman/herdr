@@ -11,20 +11,28 @@ use crate::events::AppEvent;
 use crate::events::{WorktreeAddResult, WorktreeRemoveResult};
 
 impl App {
-    /// Links a freshly created/opened workspace at `ws_idx` to an already-open
-    /// sibling that belongs to the same jj workspace group, if any, so jj
-    /// workspaces manually created outside Herdr (`jj workspace add`) nest in
-    /// the sidebar the same way linked git worktrees do. No-op unless the
-    /// workspace has jj space metadata and a matching sibling is open.
-    pub(crate) fn reconcile_jj_workspace_membership(&mut self, ws_idx: usize) {
-        let Some(plan) =
-            crate::workspace::jj_workspace_membership_plan(&self.state.workspaces, ws_idx)
-        else {
+    /// Reconciles auto-derived jj workspace nesting after a workspace is created
+    /// or opened, so jj workspaces made outside Herdr (`jj workspace add`) nest
+    /// in the sidebar the same way linked git worktrees do. Delegates to the
+    /// shared idempotent reconciler and emits `WorkspaceUpdated` for each
+    /// workspace whose membership changed. No-op unless a jj store is shared by
+    /// at least two open workspaces.
+    pub(crate) fn reconcile_jj_workspace_membership(&mut self) {
+        let before: Vec<Option<crate::workspace::WorktreeSpaceMembership>> = self
+            .state
+            .workspaces
+            .iter()
+            .map(|ws| ws.worktree_space().cloned())
+            .collect();
+        if !crate::workspace::reconcile_jj_workspace_memberships(&mut self.state.workspaces) {
             return;
-        };
-        self.set_worktree_membership(plan.target_idx, plan.target_membership, true);
-        if let Some(sibling_membership) = plan.sibling_membership {
-            self.set_worktree_membership(plan.sibling_idx, sibling_membership, true);
+        }
+        self.state.mark_session_dirty();
+        for idx in 0..self.state.workspaces.len() {
+            let after = self.state.workspaces[idx].worktree_space();
+            if before.get(idx).map(Option::as_ref) != Some(after) {
+                self.emit_workspace_updated(idx);
+            }
         }
     }
 

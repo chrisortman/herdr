@@ -184,11 +184,16 @@ fn refresh_workspace_git_statuses_with_cache_and_demand(
             cache_updates.push((job.cache_key.clone(), cache_entry));
         }
         results.extend(job.targets.into_iter().map(move |target| {
+            // jj identity is per-resolved-cwd (unlike git status, which is
+            // shared per cache_key), and is a cheap pure file read with no
+            // subprocess, so compute it here on the refresh thread.
+            let jj_space = crate::workspace::jj_space_metadata(&target.resolved_identity_cwd);
             snapshot.clone().into_workspace_status(
                 target.workspace_id,
                 target.resolved_identity_cwd,
                 job.cache_key.clone(),
                 demand,
+                jj_space,
             )
         }));
     }

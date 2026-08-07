@@ -2666,6 +2666,7 @@ impl AppState {
         results: Vec<WorkspaceGitStatus>,
     ) -> bool {
         let mut changed = false;
+        let mut jj_space_changed = false;
         for result in results {
             let Some(ws_idx) = self
                 .workspaces
@@ -2706,6 +2707,19 @@ impl AppState {
                 ws.cached_git_space = result.space;
                 changed = true;
             }
+            if ws.cached_jj_space != result.jj_space {
+                ws.cached_jj_space = result.jj_space;
+                jj_space_changed = true;
+            }
+        }
+        // jj nesting is derived across all workspaces, so reconcile once after
+        // applying every result rather than per workspace. Keeps jj workspace
+        // nesting following the pane's live cwd, mirroring `cached_git_space`.
+        if jj_space_changed
+            && crate::workspace::reconcile_jj_workspace_memberships(&mut self.workspaces)
+        {
+            self.mark_session_dirty();
+            changed = true;
         }
         changed
     }
@@ -4019,6 +4033,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((2, 1)),
                 space: None,
+                jj_space: None,
             }],
         );
 
@@ -4048,6 +4063,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((0, 1)),
                 space: None,
+                jj_space: None,
             }],
         );
 
@@ -4079,6 +4095,7 @@ mod tests {
                 branch: Some("new".into()),
                 ahead_behind: None,
                 space: None,
+                jj_space: None,
             }],
         );
 
@@ -4106,6 +4123,7 @@ mod tests {
                 branch: None,
                 ahead_behind: None,
                 space: None,
+                jj_space: None,
             }],
         );
 
@@ -4140,11 +4158,77 @@ mod tests {
                     repo_root: "/other/repo".into(),
                     is_linked_worktree: false,
                 }),
+                jj_space: None,
             }],
         );
 
         assert!(changed);
         assert_eq!(state.workspaces[0].worktree_space().cloned(), membership);
+    }
+
+    #[test]
+    fn apply_workspace_git_statuses_nests_jj_workspace_when_pane_cwd_changes() {
+        let mut state = app_with_workspaces(&["main", "child"]);
+        // Both panes start in the primary jj workspace, as happens when a
+        // workspace is created while sitting in the repo root. Creation-time
+        // reconciliation leaves both as non-linked members of one store.
+        let primary = crate::workspace::JjSpaceMetadata {
+            key: "store-key".into(),
+            checkout_key: "/repo/main".into(),
+            repo_name: "eiacuc".into(),
+            repo_root: "/repo/main".into(),
+            is_linked_worktree: false,
+        };
+        state.workspaces[0].cached_jj_space = Some(primary.clone());
+        state.workspaces[1].cached_jj_space = Some(primary);
+        crate::workspace::reconcile_jj_workspace_memberships(&mut state.workspaces);
+        assert!(
+            !state.workspaces[1]
+                .worktree_space()
+                .unwrap()
+                .is_linked_worktree
+        );
+
+        // The child pane cd's into a secondary jj workspace; the refresh worker
+        // recomputes jj identity from the pane's live resolved cwd.
+        let child_cwd = state.workspaces[1].resolved_identity_cwd().unwrap();
+        let terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
+        let changed = state.apply_workspace_git_statuses(
+            &terminal_runtimes,
+            vec![WorkspaceGitStatus {
+                workspace_id: state.workspaces[1].id.clone(),
+                resolved_identity_cwd: child_cwd.clone(),
+                status_cache_key: child_cwd,
+                demand: crate::workspace::GitStatusRefreshDemand::ALL,
+                auto_label: "child".into(),
+                branch: None,
+                ahead_behind: None,
+                space: None,
+                jj_space: Some(crate::workspace::JjSpaceMetadata {
+                    key: "store-key".into(),
+                    checkout_key: "/repo/child".into(),
+                    repo_name: "eiacuc".into(),
+                    repo_root: "/repo/main".into(),
+                    is_linked_worktree: true,
+                }),
+            }],
+        );
+
+        assert!(changed);
+        let child = state.workspaces[1].worktree_space().unwrap();
+        assert!(
+            child.is_linked_worktree,
+            "child should nest as a linked jj workspace after its pane cd's in"
+        );
+        assert_eq!(child.checkout_path, std::path::PathBuf::from("/repo/child"));
+        assert!(state.workspaces[1].jj_auto_nested);
+        // Parent stays the non-linked primary of the same store.
+        assert!(
+            !state.workspaces[0]
+                .worktree_space()
+                .unwrap()
+                .is_linked_worktree
+        );
     }
 
     fn mark_agent(state: &mut AppState, ws_idx: usize, tab_idx: usize, pane_id: PaneId) {

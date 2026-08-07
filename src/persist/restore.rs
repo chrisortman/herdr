@@ -421,6 +421,7 @@ fn restore_workspace(
             cached_git_space,
             cached_jj_space,
             worktree_space,
+            jj_auto_nested: false,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,

@@ -6207,6 +6207,7 @@ next_tab = ""
                 branch: None,
                 ahead_behind: None,
                 space: None,
+                jj_space: None,
             }],
             cache_updates: Vec::new(),
         });
@@ -6233,6 +6234,7 @@ next_tab = ""
                 branch: Some("changed".into()),
                 ahead_behind: None,
                 space: None,
+                jj_space: None,
             }],
             cache_updates: Vec::new(),
         });

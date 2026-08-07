@@ -52,74 +52,82 @@ fn worktree_space_membership_from_jj(space: &JjSpaceMetadata) -> WorktreeSpaceMe
     }
 }
 
-/// A pending pair of [`WorktreeSpaceMembership`] assignments discovered by
-/// [`jj_workspace_membership_plan`]: the freshly detected `target` workspace,
-/// plus a `sibling` workspace already open that shares the same jj store
-/// identity. `sibling_membership` is `None` when the sibling already has an
-/// explicit membership (which is left untouched).
-pub(crate) struct JjMembershipPlan {
-    pub target_idx: usize,
-    pub target_membership: WorktreeSpaceMembership,
-    pub sibling_idx: usize,
-    pub sibling_membership: Option<WorktreeSpaceMembership>,
-}
-
-/// Finds whether `workspaces[target_idx]` belongs to the same jj workspace
-/// group as another already-open workspace, matched purely by jj's shared
-/// on-disk store identity (`JjSpaceMetadata::key`) rather than anything a user
-/// had to explicitly declare in Herdr. Returns `None` when the target has no
-/// jj space, already has an explicit worktree membership, or no sibling is
-/// currently open.
-pub(crate) fn jj_workspace_membership_plan(
-    workspaces: &[Workspace],
-    target_idx: usize,
-) -> Option<JjMembershipPlan> {
-    let target = workspaces.get(target_idx)?;
-    if target.worktree_space().is_some() {
-        return None;
+/// Returns whether `workspace`'s current `worktree_space` is one Herdr
+/// auto-derived from jj detection, as opposed to an explicit git-worktree
+/// membership. The `jj_auto_nested` flag is authoritative during a live session
+/// (it survives a pane `cd`-ing out, after which `cached_jj_space` is `None`);
+/// the key match is the fallback that reclassifies memberships loaded from a
+/// snapshot at restore, before the flag has been rebuilt.
+fn is_jj_derived_membership(workspace: &Workspace) -> bool {
+    if workspace.jj_auto_nested {
+        return true;
     }
-    let target_space = target.jj_space()?;
-
-    let sibling_idx = workspaces.iter().enumerate().find_map(|(idx, ws)| {
-        (idx != target_idx
-            && (ws
-                .worktree_space()
-                .is_some_and(|member| member.key == target_space.key)
-                || ws
-                    .jj_space()
-                    .is_some_and(|space| space.key == target_space.key)))
-        .then_some(idx)
-    })?;
-
-    let sibling_membership = match workspaces[sibling_idx].worktree_space() {
-        Some(_) => None,
-        None => workspaces[sibling_idx]
-            .jj_space()
-            .map(worktree_space_membership_from_jj),
-    };
-
-    Some(JjMembershipPlan {
-        target_idx,
-        target_membership: worktree_space_membership_from_jj(target_space),
-        sibling_idx,
-        sibling_membership,
-    })
+    match (workspace.worktree_space(), workspace.jj_space()) {
+        (Some(membership), Some(space)) => membership.key == space.key,
+        _ => false,
+    }
 }
 
-/// Applies [`jj_workspace_membership_plan`] across every workspace in the
-/// slice. Used at session restore, where all workspaces are rebuilt at once
-/// and order isn't meaningful — running it once per index is sufficient since
-/// a match sets membership on both sides immediately.
-pub(crate) fn reconcile_jj_workspace_memberships(workspaces: &mut [Workspace]) {
-    for idx in 0..workspaces.len() {
-        let Some(plan) = jj_workspace_membership_plan(workspaces, idx) else {
-            continue;
-        };
-        workspaces[plan.target_idx].worktree_space = Some(plan.target_membership);
-        if let Some(sibling_membership) = plan.sibling_membership {
-            workspaces[plan.sibling_idx].worktree_space = Some(sibling_membership);
+/// Reconciles auto-derived jj workspace nesting across every workspace in the
+/// slice, purely from each workspace's shared on-disk jj store identity
+/// (`JjSpaceMetadata::key`) rather than anything the user declared in Herdr.
+///
+/// A workspace nests when its jj store is shared by at least one other open
+/// workspace; a lone jj workspace stays top-level. This is idempotent and runs
+/// on every git-status refresh, so nesting follows a pane's live cwd: `cd`-ing
+/// into a jj workspace nests it, `cd`-ing back out clears the auto-derived
+/// membership. Explicit git-worktree memberships are never touched. Returns
+/// whether any membership changed.
+pub(crate) fn reconcile_jj_workspace_memberships(workspaces: &mut [Workspace]) -> bool {
+    let mut store_counts: HashMap<&str, usize> = HashMap::new();
+    for ws in workspaces.iter() {
+        if let Some(space) = ws.jj_space() {
+            *store_counts.entry(space.key.as_str()).or_default() += 1;
         }
     }
+
+    let desired: Vec<Option<WorktreeSpaceMembership>> = workspaces
+        .iter()
+        .map(|ws| {
+            ws.jj_space()
+                .filter(|space| {
+                    store_counts
+                        .get(space.key.as_str())
+                        .is_some_and(|count| *count >= 2)
+                })
+                .map(worktree_space_membership_from_jj)
+        })
+        .collect();
+
+    let mut changed = false;
+    for (ws, desired) in workspaces.iter_mut().zip(desired) {
+        let jj_managed = is_jj_derived_membership(ws);
+        match desired {
+            // The workspace should be jj-nested. Only claim `worktree_space`
+            // when it is free or already jj-managed; an explicit git-worktree
+            // membership wins.
+            Some(membership) if ws.worktree_space.is_none() || jj_managed => {
+                if ws.worktree_space.as_ref() != Some(&membership) || !ws.jj_auto_nested {
+                    ws.worktree_space = Some(membership);
+                    ws.jj_auto_nested = true;
+                    changed = true;
+                }
+            }
+            Some(_) => {}
+            // No jj nesting desired. Drop only memberships we auto-derived.
+            None => {
+                if jj_managed && ws.worktree_space.is_some() {
+                    ws.worktree_space = None;
+                    changed = true;
+                }
+                if ws.jj_auto_nested {
+                    ws.jj_auto_nested = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +140,10 @@ pub struct WorkspaceGitStatus {
     pub branch: Option<String>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
+    /// jj workspace identity derived from the same resolved cwd as this refresh.
+    /// Carried alongside git status so jj nesting tracks the pane's live cwd the
+    /// way `space` does, instead of freezing at workspace-creation `identity_cwd`.
+    pub jj_space: Option<JjSpaceMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +176,7 @@ impl WorkspaceGitStatusSnapshot {
         resolved_identity_cwd: PathBuf,
         status_cache_key: PathBuf,
         demand: GitStatusRefreshDemand,
+        jj_space: Option<JjSpaceMetadata>,
     ) -> WorkspaceGitStatus {
         WorkspaceGitStatus {
             workspace_id,
@@ -174,6 +187,7 @@ impl WorkspaceGitStatusSnapshot {
             branch: self.branch,
             ahead_behind: self.ahead_behind,
             space: self.space,
+            jj_space,
         }
     }
 }
@@ -274,6 +288,12 @@ pub struct Workspace {
     pub(crate) cached_jj_space: Option<JjSpaceMetadata>,
     /// Explicit Herdr-managed worktree grouping provenance.
     pub worktree_space: Option<WorktreeSpaceMembership>,
+    /// True when `worktree_space` was auto-derived from jj workspace detection
+    /// rather than an explicit Herdr-managed git worktree. Lets refresh-time
+    /// reconciliation update or clear jj nesting as a pane's cwd changes without
+    /// disturbing explicit git-worktree memberships. Runtime-only; rebuilt by
+    /// [`reconcile_jj_workspace_memberships`] at restore.
+    pub(crate) jj_auto_nested: bool,
     pub(crate) metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub(crate) metadata_token_sequences: HashMap<String, u64>,
     /// Public pane numbers within this workspace. Closed pane numbers are not reused.
@@ -342,6 +362,7 @@ impl Workspace {
             cached_git_space,
             cached_jj_space,
             worktree_space: None,
+            jj_auto_nested: false,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -532,6 +553,7 @@ impl Workspace {
                 cached_git_space,
                 cached_jj_space,
                 worktree_space: None,
+                jj_auto_nested: false,
                 metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
                 metadata_token_sequences: HashMap::new(),
                 public_pane_numbers,
@@ -1372,6 +1394,7 @@ impl Workspace {
             cached_git_space: None,
             cached_jj_space: None,
             worktree_space: None,
+            jj_auto_nested: false,
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
@@ -1610,32 +1633,31 @@ mod tests {
     }
 
     #[test]
-    fn jj_membership_plan_links_matching_parent_and_child() {
+    fn reconcile_links_matching_parent_and_child() {
         let mut parent = Workspace::test_new("parent");
         parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
         let mut child = Workspace::test_new("child");
         child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
-        let workspaces = vec![parent, child];
+        let mut workspaces = vec![parent, child];
 
-        let plan = jj_workspace_membership_plan(&workspaces, 1).expect("plan for child");
+        assert!(reconcile_jj_workspace_memberships(&mut workspaces));
 
-        assert_eq!(plan.target_idx, 1);
-        assert_eq!(plan.target_membership.key, "store-key");
-        assert!(plan.target_membership.is_linked_worktree);
-        assert_eq!(plan.sibling_idx, 0);
-        let sibling_membership = plan
-            .sibling_membership
-            .expect("parent has no membership yet");
-        assert_eq!(sibling_membership.key, "store-key");
-        assert!(!sibling_membership.is_linked_worktree);
+        assert!(!workspaces[0].worktree_space().unwrap().is_linked_worktree);
+        assert!(workspaces[0].jj_auto_nested);
+        assert!(workspaces[1].worktree_space().unwrap().is_linked_worktree);
+        assert!(workspaces[1].jj_auto_nested);
+        // Idempotent: a second pass changes nothing.
+        assert!(!reconcile_jj_workspace_memberships(&mut workspaces));
     }
 
     #[test]
-    fn jj_membership_plan_does_not_overwrite_existing_sibling_membership() {
+    fn reconcile_does_not_overwrite_explicit_git_membership() {
+        // Parent carries an explicit git-worktree membership (distinct key) and
+        // also happens to sit in a jj store shared with the child (colocated).
         let mut parent = Workspace::test_new("parent");
         parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
         parent.worktree_space = Some(WorktreeSpaceMembership {
-            key: "store-key".into(),
+            key: "git-key".into(),
             label: "custom".into(),
             repo_root: "/repo".into(),
             checkout_path: "/repo/main".into(),
@@ -1643,48 +1665,55 @@ mod tests {
         });
         let mut child = Workspace::test_new("child");
         child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
-        let workspaces = vec![parent, child];
+        let mut workspaces = vec![parent, child];
 
-        let plan = jj_workspace_membership_plan(&workspaces, 1).expect("plan for child");
+        reconcile_jj_workspace_memberships(&mut workspaces);
 
-        assert_eq!(plan.sibling_idx, 0);
-        assert!(
-            plan.sibling_membership.is_none(),
-            "existing sibling membership must not be clobbered"
-        );
+        // Explicit git membership is preserved; child still nests.
+        assert_eq!(workspaces[0].worktree_space().unwrap().key, "git-key");
+        assert!(!workspaces[0].jj_auto_nested);
+        assert!(workspaces[1].worktree_space().unwrap().is_linked_worktree);
+        assert!(workspaces[1].jj_auto_nested);
     }
 
     #[test]
-    fn jj_membership_plan_returns_none_without_a_match() {
+    fn reconcile_leaves_lone_jj_workspace_top_level() {
         let mut lone = Workspace::test_new("lone");
         lone.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
-        let workspaces = vec![lone];
+        let mut workspaces = vec![lone];
 
-        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+        assert!(!reconcile_jj_workspace_memberships(&mut workspaces));
+        assert!(workspaces[0].worktree_space().is_none());
     }
 
     #[test]
-    fn jj_membership_plan_returns_none_without_jj_space() {
+    fn reconcile_ignores_workspace_without_jj_space() {
         let plain = Workspace::test_new("plain");
-        let workspaces = vec![plain];
+        let mut workspaces = vec![plain];
 
-        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+        assert!(!reconcile_jj_workspace_memberships(&mut workspaces));
+        assert!(workspaces[0].worktree_space().is_none());
     }
 
     #[test]
-    fn jj_membership_plan_returns_none_when_already_membershipped() {
-        let mut ws = Workspace::test_new("already-linked");
-        ws.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
-        ws.worktree_space = Some(WorktreeSpaceMembership {
-            key: "store-key".into(),
-            label: "herdr".into(),
-            repo_root: "/repo".into(),
-            checkout_path: "/repo/main".into(),
-            is_linked_worktree: false,
-        });
-        let workspaces = vec![ws];
+    fn reconcile_clears_auto_membership_when_pane_leaves_jj_workspace() {
+        let mut parent = Workspace::test_new("parent");
+        parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        let mut child = Workspace::test_new("child");
+        child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
+        let mut workspaces = vec![parent, child];
+        reconcile_jj_workspace_memberships(&mut workspaces);
+        assert!(workspaces[1].worktree_space().is_some());
 
-        assert!(jj_workspace_membership_plan(&workspaces, 0).is_none());
+        // The child pane cd's out of the jj workspace: its jj identity clears.
+        workspaces[1].cached_jj_space = None;
+        assert!(reconcile_jj_workspace_memberships(&mut workspaces));
+
+        // Auto-derived nesting is removed on both sides (parent is now lone).
+        assert!(workspaces[1].worktree_space().is_none());
+        assert!(!workspaces[1].jj_auto_nested);
+        assert!(workspaces[0].worktree_space().is_none());
+        assert!(!workspaces[0].jj_auto_nested);
     }
 
     #[test]
