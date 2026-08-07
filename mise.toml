@@ -1,5 +1,31 @@
 [tools]
 "cargo:cargo-nextest" = "latest"
+"cargo:cargo-zigbuild" = "latest"
 just = "latest"
 rust = "1.96.1"
 zig = "0.15.2"
+
+[env]
+# Put the locally-built Mac (arm64) release binary first on PATH so `herdr` in
+# this repo resolves to your build instead of the installed release. Populated by
+# `mise run build-remote`; until then PATH falls back to the installed herdr.
+_.path = ["{{config_root}}/target/aarch64-apple-darwin/release"]
+
+# Binary that `herdr --remote` streams to the remote and runs as the server.
+# Points at the Linux arm64 build produced by `mise run build-remote`.
+# For an x86_64 Linux remote, repoint at target/x86_64-unknown-linux-musl/release/herdr;
+# for a Mac remote, target/aarch64-apple-darwin/release/herdr.
+# Clear/comment this out to restore default `herdr --remote` behavior.
+HERDR_REMOTE_BINARY = "{{config_root}}/target/aarch64-unknown-linux-musl/release/herdr"
+
+# Build release binaries for a Mac (arm64) and a Linux (arm64) remote so they can
+# be pushed to a remote server via `herdr --remote` (HERDR_REMOTE_BINARY above).
+# Linux is cross-compiled from macOS with cargo-zigbuild, reusing the zig toolchain
+# herdr already requires for the vendored libghostty-vt.
+[tasks.build-remote]
+description = "Build release binaries for Mac (arm64) and Linux (arm64) remotes"
+run = [
+    "rustup target add aarch64-apple-darwin aarch64-unknown-linux-musl",
+    "cargo build --release --locked --target aarch64-apple-darwin",
+    "cargo zigbuild --release --locked --target aarch64-unknown-linux-musl",
+]
