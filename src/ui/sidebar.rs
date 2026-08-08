@@ -2431,6 +2431,37 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
     }
 
     #[test]
+    fn worktree_group_header_is_primary_even_when_child_precedes_it() {
+        // Regression for the reopen ordering: the linked (child) workspace was
+        // created first, so it sits at a lower index than the primary, which is
+        // reopened afterwards. The group header (top-level, non-indented) must
+        // still be the primary workspace, never the child.
+        let mut app = AppState::test_new();
+        app.workspaces = vec![
+            // helper sets is_linked = name != "main": child is linked, main is primary.
+            workspace_with_worktree_space("child", Some("store-key"), "/repo/child"),
+            workspace_with_worktree_space("main", Some("store-key"), "/repo/main"),
+        ];
+
+        let entries = workspace_list_entries(&app);
+
+        assert_eq!(
+            entries,
+            vec![
+                WorkspaceListEntry::Workspace {
+                    ws_idx: 1,
+                    indented: false,
+                },
+                WorkspaceListEntry::Workspace {
+                    ws_idx: 0,
+                    indented: true,
+                },
+            ],
+            "primary (index 1) must be the group header even though the child (index 0) precedes it"
+        );
+    }
+
+    #[test]
     fn desktop_worktree_connector_uses_full_list_at_viewport_boundary() {
         let mut app = AppState::test_new();
         app.workspaces = vec![

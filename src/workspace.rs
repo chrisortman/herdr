@@ -1717,6 +1717,30 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_derives_is_linked_from_each_workspace_regardless_of_order() {
+        // The secondary workspace sits at a lower index than the primary (as
+        // after closing and reopening the primary). is_linked must come from
+        // each workspace's own jj detection, so the primary stays is_linked=false
+        // (the top) even though it is listed after the child.
+        let mut child = Workspace::test_new("child");
+        child.cached_jj_space = Some(jj_space("store-key", "/repo/child", true));
+        let mut parent = Workspace::test_new("parent");
+        parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
+        let mut workspaces = vec![child, parent];
+
+        assert!(reconcile_jj_workspace_memberships(&mut workspaces));
+
+        assert!(
+            workspaces[0].worktree_space().unwrap().is_linked_worktree,
+            "index 0 is the secondary and must stay linked"
+        );
+        assert!(
+            !workspaces[1].worktree_space().unwrap().is_linked_worktree,
+            "index 1 is the primary and must stay the non-linked top"
+        );
+    }
+
+    #[test]
     fn reconcile_jj_workspace_memberships_links_all_matching_workspaces() {
         let mut parent = Workspace::test_new("parent");
         parent.cached_jj_space = Some(jj_space("store-key", "/repo/main", false));
